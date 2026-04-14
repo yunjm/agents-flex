@@ -1,0 +1,4 @@
+- [x] 已梳理并记录 `agents-flex` 的所有核心功能及其实现原理。
+- [x] 已提供向 RuoYi-Vue 项目迁移的整体最佳架构方案（例如低侵入式模块化集成）。
+- [x] 已分别生成每个核心功能（Chat, Memory, Function Calling, RAG, Text2SQL, AI Skills等）的具体迁移分析结果。
+- [x] 已将上述所有分析汇总并输出为最终的 Markdown 格式报告文档 (`/workspace/agents-flex-ruoyi-migration-analysis.md`)。
