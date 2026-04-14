@@ -53,13 +53,20 @@ RuoYi-Vue 是基于 Spring Boot 和 Vue3 的经典前后端分离架构。将 `a
 │  │ 2. RedisChatMemory (历史记录持久化, 基于 userId)       │  │
 │  │ 3. RuoyiToolRegistry (扫描 @Service 中的 @ToolDef)    │  │
 │  │ 4. RagService (对接 ruoyi-system 的 OSS 文件上传)      │  │
-│  │ 5. Text2SqlService (注入 RuoYi 默认 DataSource)       │  │
+│  │ 5. Text2SqlService (注入 RuoYi 业务库: agi)            │  │
 │  └───────────────────────────────────────────────────────┘  │
 │                                                             │
 │  ┌─────────────── agents-flex-spring-boot ───────────────┐  │
 │  │  ChatModel | EmbeddingModel | VectorStore | Tool | ...│  │
 │  └───────────────────────────────────────────────────────┘  │
 └──────────────────────────────┬──────────────────────────────┘
+                               │
+┌──────────────────────────────▼──────────────────────────────┐
+│                 数据层：PostgreSQL + Redis                   │
+│  - PostgreSQL(agi): 业务数据/技能配置/审计日志等             │
+│  - PostgreSQL(vector + pgvector): 知识库向量与检索           │
+│  - Redis: 会话记忆/短期缓存/限流与队列(可选)                 │
+└─────────────────────────────────────────────────────────────┘
                                │
 ┌──────────────────────────────▼──────────────────────────────┐
 │                      大模型 API (云端/本地)                   │
@@ -73,6 +80,7 @@ RuoYi-Vue 是基于 Spring Boot 和 Vue3 的经典前后端分离架构。将 `a
 2. **安全与权限**: 复用 RuoYi 的 `@PreAuthorize` 和 `SecurityUtils.getUserId()` 确保 AI 接口的调用安全。
 3. **会话状态机制**: 使用 RuoYi 已有的 Redis 组件实现 `ChatMemory`，以 `ai:chat:memory:{userId}:{sessionId}` 为 Key 缓存上下文。
 4. **SSE 流式响应**: 在 Controller 中使用 `SseEmitter` 或 `ResponseBodyEmitter` 配合 `chatStream()`，实现类似 ChatGPT 的打字机效果响应。
+5. **数据库选型落地**: 采用 `PostgreSQL(agi)` 存放业务/技能/审计数据，采用 `PostgreSQL(vector + pgvector)` 承载向量检索；Redis 仅用于短期状态与缓存，避免将向量检索压在 Redis 上。
 
 ---
 
@@ -104,13 +112,17 @@ RuoYi-Vue 是基于 Spring Boot 和 Vue3 的经典前后端分离架构。将 `a
 - **整合步骤**:
   1. 拦截 RuoYi 的文件上传逻辑（或者在后台加一个“入库知识库”的按钮）。
   2. 当文件上传完毕后，异步调用 `File2TextService` 解析文本，使用 `SimpleDocumentSplitter` 切片。
-  3. 调用 `EmbeddingModel` 向量化，并存入 Milvus/Redis 向量库 (可直接使用 `agents-flex-store-redis` 模块结合 RuoYi 的 Redis)。
-  4. 对话时，先去 VectorStore 执行 `search()`，将检索结果拼接进 `SimplePrompt` 供模型推理。
+  3. 调用 `EmbeddingModel` 向量化，并存入 PostgreSQL(vector)（启用 pgvector 扩展）作为向量库（推荐将向量检索与业务库分离，减少资源互相影响）。
+  4. 对话时，先去 VectorStore 执行 `search()`（底层执行 pgvector 相似度检索），将检索结果拼接进 `SimplePrompt` 供模型推理。
+  5. 数据建模建议（PostgreSQL vector 库）:
+     - `kb_document(id, tenant_id, dept_id, name, source_url, created_by, created_at, ...)`
+     - `kb_chunk(id, doc_id, tenant_id, dept_id, chunk_index, content, content_hash, embedding vector(<dim>), metadata jsonb, created_at, ...)`
+     - 向量索引：按 pgvector 版本选择 `hnsw` 或 `ivfflat`；过滤字段（tenant_id/dept_id/doc_id）建普通 btree 索引，确保“先过滤再向量”可用。
 
 ### 3.5 Text2SQL (自然语言转 SQL)
 - **差异对比**: RuoYi 使用 MyBatis 框架，底层有一个主数据源 (`DataSource`)；`agents-flex` 提供了独立的 `Text2SqlTools`。
 - **整合步骤**:
-  1. 从 Spring 容器中获取 RuoYi 的 `DataSource`，包装为 `JdbcDataSourceInfo`。
+  1. 从 Spring 容器中获取 RuoYi 的业务库数据源（PostgreSQL agi），包装为 `JdbcDataSourceInfo`。
   2. 实例化 `Text2SqlTools` 并生成相应的 `Tool` 列表。
   3. **关键点**: 配置 `SqlRewriter`，根据当前登录用户的 `dataScope` (数据权限范围，如只看本部门数据)，动态重写 SQL 追加 `WHERE dept_id = xxx`，防止 AI 越权查询敏感数据。
   4. 将生成的 SQL 工具分配给专属的 "Data Analyst Agent" 进行交互。
